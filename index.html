@@ -51,6 +51,8 @@ select,input{width:100%;min-height:46px;border:1px solid #9aa3a8;border-radius:1
 #msg{position:fixed;top:calc(12px + env(safe-area-inset-top));left:60px;right:12px;z-index:1500;background:#14181b;color:#fff;border-radius:10px;padding:10px 14px;font-size:15px}
 .me{width:22px;height:22px;border-radius:50%;background:#1473ff;border:4px solid #fff;box-shadow:0 0 0 2px #0008}
 .pin{width:18px;height:18px;background:#fff;border:5px solid var(--flag);box-shadow:0 0 0 2px #14181b}
+.lvl{font-size:13px;font-weight:700;color:#fff;text-align:center;line-height:16px;text-shadow:0 0 3px #000,0 0 3px #000,0 0 2px #000}
+.far .lvl{display:none}
 .leaflet-top{padding-top:env(safe-area-inset-top)}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
@@ -82,7 +84,7 @@ select,input{width:100%;min-height:46px;border:1px solid #9aa3a8;border-radius:1
   <h2>Map and settings</h2>
   <label for="base">Background</label>
   <select id="base"><option value="sat">Satellite photo</option><option value="topo">USGS topographic</option><option value="usgs">USGS photo with roads</option><option value="street">Street map</option></select>
-  <label class="check"><input type="checkbox" id="cont"> Show elevation contour lines</label>
+  <label class="check"><input type="checkbox" id="cont"> Show 5-foot contour lines around me</label>
   <label for="near">Alert me this close to the line</label>
   <select id="near"><option value="15">15 ft</option><option value="30">30 ft</option><option value="50">50 ft</option><option value="100">100 ft</option></select>
   <label>Make the lines more accurate</label>
@@ -110,7 +112,7 @@ select,input{width:100%;min-height:46px;border:1px solid #9aa3a8;border-radius:1
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 {
-const VERSION='1.1';
+const VERSION='1.2';
 const $=id=>document.getElementById(id);
 const store={get(k,d){try{return JSON.parse(localStorage.getItem('lw-'+k))??d}catch{return d}},set(k,v){try{localStorage.setItem('lw-'+k,JSON.stringify(v))}catch{}}};
 
@@ -176,12 +178,9 @@ const bases={
   street:L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxNativeZoom:19,maxZoom:21,attribution:'© OpenStreetMap contributors'})};
 let base=store.get('base','sat');if(!bases[base])base='sat';
 bases[base].addTo(map);$('base').value=base;
-const Contours=L.TileLayer.extend({getTileUrl(c){
-  const m=40075016.6856,n=m/2**c.z,x=c.x*n-m/2,y=m/2-c.y*n;
-  return`https://carto.nationalmap.gov/arcgis/rest/services/contours/MapServer/export?bbox=${x},${y-n},${x+n},${y}&bboxSR=3857&imageSR=3857&size=512,512&dpi=192&transparent=true&format=png32&f=image`}});
-const contours=new Contours('',{minZoom:13,maxNativeZoom:17,maxZoom:21,attribution:'Contours: USGS'});
+const contours=L.layerGroup();
 if(store.get('cont',false)){contours.addTo(map);$('cont').checked=true}
-$('cont').onchange=e=>{e.target.checked?contours.addTo(map):map.removeLayer(contours);store.set('cont',e.target.checked)};
+$('cont').onchange=e=>{store.set('cont',e.target.checked);if(e.target.checked){contours.addTo(map);elev.forEach((c,k)=>drawContours(k,c));if(me)loadElev(me.lat,me.lon)}else map.removeLayer(contours)};
 const canvas=L.canvas({padding:.4,tolerance:6});
 const styleOf=p=>{
   const w=watched&&p.key===watched.key,light=base==='topo'||base==='street';
@@ -264,6 +263,7 @@ function note(){
   m.textContent=t;m.hidden=!t;
 }
 map.on('moveend',loadView);
+const far=()=>$('map').classList.toggle('far',map.getZoom()<18);map.on('zoomend',far);far();
 setInterval(loadView,16000);
 
 /* ---------- Geometry (metres on a flat plane around the point) ---------- */
@@ -404,14 +404,30 @@ async function samples(pts){
   if(!d.samples)throw Error('no elevation');
   const out=Array(pts.length).fill(null);d.samples.forEach(q=>{const v=parseFloat(q.value);if(isFinite(v)&&v>-500)out[q.locationId]=v*FT});return out;
 }
+const AROUND=[];for(let a=-3;a<=3;a++)for(let b=-3;b<=3;b++)AROUND.push([a,b]);AROUND.sort((p,q)=>Math.hypot(...p)-Math.hypot(...q));
+function drawContours(k,c){            // trace each 5 ft level across the square's 36 small boxes
+  if(!c.g||c.drawn||!map.hasLayer(contours))return;c.drawn=true;
+  const[i,j]=k.split(',').map(Number),W=EN+1,thin=[],bold=[],names=new Map();
+  for(let y=0;y<EN;y++)for(let x=0;x<EN;x++){
+    const P=[[y,x],[y,x+1],[y+1,x+1],[y+1,x]],z=P.map(p=>c.g[p[0]*W+p[1]]);if(z.some(v=>v==null))continue;
+    for(let l=Math.ceil(Math.min(...z)/5)*5;l<=Math.max(...z);l+=5){
+      const h=[];for(let e=0;e<4;e++){const f=(e+1)%4;if((z[e]<l)!==(z[f]<l)){const t=(l-z[e])/(z[f]-z[e]);h.push([(i+(P[e][0]+t*(P[f][0]-P[e][0]))/EN)*EC,(j+(P[e][1]+t*(P[f][1]-P[e][1]))/EN)*EC])}}
+      for(let q=0;q+1<h.length;q+=2)(l%25?thin:bold).push([h[q],h[q+1]]);
+      if(h.length&&l%10===0&&!names.has(l))names.set(l,h[0]);
+    }
+  }
+  const o={renderer:canvas,color:'#ffb27a',interactive:false};
+  if(thin.length)L.polyline(thin,{...o,weight:1.2}).addTo(contours);if(bold.length)L.polyline(bold,{...o,weight:2.6}).addTo(contours);
+  if((i+j)%2===0)names.forEach((p,l)=>L.marker(p,{interactive:false,icon:L.divIcon({className:'lvl',html:l+' ft',iconSize:[44,16]})}).addTo(contours));
+}
 function loadElev(lat,lon){
   const i=Math.floor(lat/EC),j=Math.floor(lon/EC);
-  for(const[a,b]of[[0,0],[0,1],[1,0],[0,-1],[-1,0],[1,1],[1,-1],[-1,1],[-1,-1]]){
+  for(const[a,b]of map.hasLayer(contours)?AROUND:AROUND.slice(0,9)){
     if(eBusy>=3)return;
     const k=(i+a)+','+(j+b),c=elev.get(k);if(c&&(c.g||c.busy||Date.now()-c.t<20000))continue;
     const pts=[];for(let y=0;y<=EN;y++)for(let x=0;x<=EN;x++)pts.push([(i+a+y/EN)*EC,(j+b+x/EN)*EC]);
     const c2={busy:true,t:Date.now()};elev.set(k,c2);eBusy++;
-    samples(pts).then(g=>{c2.g=g},()=>{}).finally(()=>{c2.busy=false;c2.t=Date.now();eBusy--;update();if(me&&c2.g)loadElev(me.lat,me.lon)});
+    samples(pts).then(g=>{c2.g=g;drawContours(k,c2)},()=>{}).finally(()=>{c2.busy=false;c2.t=Date.now();eBusy--;update();if(me&&c2.g)loadElev(me.lat,me.lon)});
   }
 }
 function elevAt(lat,lon){
