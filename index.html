@@ -112,7 +112,7 @@ select,input{width:100%;min-height:46px;border:1px solid #9aa3a8;border-radius:1
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 {
-const VERSION='1.2';
+const VERSION='1.3';
 const $=id=>document.getElementById(id);
 const store={get(k,d){try{return JSON.parse(localStorage.getItem('lw-'+k))??d}catch{return d}},set(k,v){try{localStorage.setItem('lw-'+k,JSON.stringify(v))}catch{}}};
 
@@ -336,7 +336,7 @@ function update(){
   lead.setLatLngs([[lat,lon],n.at]);
   alarm(home||watched?(watched&&out?'out':near?'near':'ok'):'ok');
 }
-setInterval(update,5000);
+setInterval(()=>{update();if(me)loadElev(me.lat,me.lon)},5000);
 
 /* ---------- Alerts ---------- */
 let audio=null,alarmOn=store.get('alarm',true),prev='ok',lastBeep=0;
@@ -443,7 +443,8 @@ function showElev(){
   $('elev').textContent=`Elevation ${Math.round(e)} ft`+(d?`, ${Math.abs(d)} ft ${d>0?'above':'below'} your start`:', level with your start');
 }
 async function parcelElev(p){
-  const b=p.box,pts=[];for(let y=1;y<12;y++)for(let x=1;x<12;x++){const q=[b[0]+(b[2]-b[0])*y/12,b[1]+(b[3]-b[1])*x/12];if(inside(p,...q)&&pts.length<70)pts.push(q)}
+  const b=p.box,all=[];for(let y=1;y<12;y++)for(let x=1;x<12;x++){const q=[b[0]+(b[2]-b[0])*y/12,b[1]+(b[3]-b[1])*x/12];if(inside(p,...q))all.push(q)}
+  const step=Math.max(1,all.length/40),pts=[];for(let n=0;n<all.length&&pts.length<40;n+=step)pts.push(all[Math.floor(n)]);   // USGS refuses very long requests
   if(!pts.length)return;
   try{const v=(await samples(pts)).filter(z=>z!=null);if(shown!==p||!v.length)return;
     const t=document.createElement('dt'),d=document.createElement('dd');t.textContent='Ground';d.textContent=`About ${Math.round(Math.min(...v))} to ${Math.round(Math.max(...v))} ft elevation`;$('iList').append(t,d)}catch{}
