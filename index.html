@@ -28,6 +28,8 @@ button.main{background:var(--ink);color:#fff}
 #panel.near #dist{color:var(--flag)}
 #panel.out{background:var(--flag)}
 #panel.out #dist,#panel.out #say,#panel.out #say span{color:#14181b}
+#elev{margin-top:8px;font-size:15px;font-weight:650;font-variant-numeric:tabular-nums}
+.check{display:flex;align-items:center;gap:10px;min-height:46px;margin:8px 0 0}.check input{width:24px;min-height:24px;flex:none;accent-color:var(--ink)}
 #bar{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:12px}
 #bar button{padding:0 4px;font-size:15px}
 #bar button[aria-pressed=true]{background:var(--ink);color:#fff}
@@ -62,6 +64,7 @@ select,input{width:100%;min-height:46px;border:1px solid #9aa3a8;border-radius:1
     <div id="say"><b id="where">Waiting for GPS</b><span id="detail"></span></div>
     <button id="about">Details</button>
   </div>
+  <div id="elev"></div>
   <div id="bar">
     <button id="follow" aria-pressed="true">Follow</button>
     <button id="alarm" aria-pressed="true">Alert</button>
@@ -79,12 +82,16 @@ select,input{width:100%;min-height:46px;border:1px solid #9aa3a8;border-radius:1
   <h2>Map and settings</h2>
   <label for="base">Background</label>
   <select id="base"><option value="sat">Satellite photo</option><option value="topo">USGS topographic</option><option value="usgs">USGS photo with roads</option><option value="street">Street map</option></select>
+  <label class="check"><input type="checkbox" id="cont"> Show elevation contour lines</label>
   <label for="near">Alert me this close to the line</label>
   <select id="near"><option value="15">15 ft</option><option value="30">30 ft</option><option value="50">50 ft</option><option value="100">100 ft</option></select>
+  <label>Make the lines more accurate</label>
+  <p class="note">Stand on a survey pin or corner you’re sure of. The app averages your GPS for 30 seconds, then shifts the lines to match. Good for about a mile around, for 12 hours.</p>
+  <div class="row"><button class="main" id="cal">Line up with a corner pin</button><button id="uncal" hidden>Undo line-up</button></div>
   <label for="src">Add another county (ArcGIS parcel layer link)</label>
   <input id="src" type="url" placeholder="https://…/MapServer/0">
   <p class="note" style="margin-top:6px">Search “[county] parcels ArcGIS REST” and paste the link ending in a number.</p>
-  <div class="row"><button class="main" id="addSrc">Add county</button><button id="clrTrail">Clear trail</button><button id="clrPins">Clear marks</button><button data-close>Close</button></div>
+  <div class="row"><button class="main" id="addSrc">Add county</button><button id="clrTrail">Clear trail</button><button id="clrPins">Clear marks</button><button id="diag">Copy problem report</button><button data-close>Close</button></div>
   <p class="note" style="margin:14px 0 0">Parcel lines come from tax maps, not surveys. Don't build, cut or fence from this map.</p>
 </section>
 
@@ -103,6 +110,7 @@ select,input{width:100%;min-height:46px;border:1px solid #9aa3a8;border-radius:1
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 {
+const VERSION='1.1';
 const $=id=>document.getElementById(id);
 const store={get(k,d){try{return JSON.parse(localStorage.getItem('lw-'+k))??d}catch{return d}},set(k,v){try{localStorage.setItem('lw-'+k,JSON.stringify(v))}catch{}}};
 
@@ -159,6 +167,7 @@ function sourcesFor(lat,lon){
 const last=store.get('last',[34.0625,-86.7675]);
 const map=L.map('map',{maxZoom:21,zoomControl:true}).setView(last,17);
 map.attributionControl.setPrefix(false);
+new ResizeObserver(()=>map.invalidateSize({animate:false})).observe($('map'));
 const usgs=n=>`https://basemap.nationalmap.gov/arcgis/rest/services/${n}/MapServer/tile/{z}/{y}/{x}`;
 const bases={
   sat:L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxNativeZoom:18,maxZoom:21,attribution:'Imagery: Esri, Maxar, Earthstar Geographics'}),
@@ -167,6 +176,12 @@ const bases={
   street:L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxNativeZoom:19,maxZoom:21,attribution:'© OpenStreetMap contributors'})};
 let base=store.get('base','sat');if(!bases[base])base='sat';
 bases[base].addTo(map);$('base').value=base;
+const Contours=L.TileLayer.extend({getTileUrl(c){
+  const m=40075016.6856,n=m/2**c.z,x=c.x*n-m/2,y=m/2-c.y*n;
+  return`https://carto.nationalmap.gov/arcgis/rest/services/contours/MapServer/export?bbox=${x},${y-n},${x+n},${y}&bboxSR=3857&imageSR=3857&size=512,512&dpi=192&transparent=true&format=png32&f=image`}});
+const contours=new Contours('',{minZoom:13,maxNativeZoom:17,maxZoom:21,attribution:'Contours: USGS'});
+if(store.get('cont',false)){contours.addTo(map);$('cont').checked=true}
+$('cont').onchange=e=>{e.target.checked?contours.addTo(map):map.removeLayer(contours);store.set('cont',e.target.checked)};
 const canvas=L.canvas({padding:.4,tolerance:6});
 const styleOf=p=>{
   const w=watched&&p.key===watched.key,light=base==='topo'||base==='street';
@@ -174,6 +189,8 @@ const styleOf=p=>{
 };
 
 /* ---------- Loading parcels, one small grid square at a time ---------- */
+let cal=store.get('cal',null),picking=false;
+if(cal&&Date.now()-cal.t>432e5)cal=null;
 const parcels=new Map(),cells=new Map();let watched=null,loading=0;
 const CELL=.01;
 function jsonp(url){return new Promise((ok,no)=>{
@@ -206,10 +223,15 @@ function addParcel(s,f){
   const r=f.geometry.rings.map(g=>g.map(p=>[p[1],p[0]]));
   const key=s.url+'|'+r[0].length+'|'+r[0][0].map(v=>v.toFixed(7))+'|'+r[0][r[0].length>>1].map(v=>v.toFixed(7));
   if(parcels.has(key))return;
-  let S=90,W=180,N=-90,E=-180;for(const g of r)for(const[y,x]of g){if(y<S)S=y;if(y>N)N=y;if(x<W)W=x;if(x>E)E=x}
-  const p={key,a,r,src:s.name,box:[S,W,N,E]};p.acres=area(p);
-  p.layer=L.polygon(r,styleOf(p)).addTo(map).on('click',ev=>{if(demo)return;L.DomEvent.stop(ev);openInfo(p)});
+  const p={key,a,raw:r,src:s.name};place(p);p.acres=area(p);
+  p.layer=L.polygon(p.r,styleOf(p)).addTo(map).on('click',ev=>{if(demo||picking)return;L.DomEvent.stop(ev);openInfo(p)});
   parcels.set(key,p);
+}
+function place(p){
+  const f=p.raw[0][0],on=cal&&Math.hypot(f[0]-cal.lat,(f[1]-cal.lon)*.83)*111000<1700,a=on?cal.da:0,o=on?cal.do:0;
+  const r=p.r=p.raw.map(g=>g.map(q=>[q[0]+a,q[1]+o]));p.shift=[a,o];
+  let S=90,W=180,N=-90,E=-180;for(const g of r)for(const[y,x]of g){if(y<S)S=y;if(y>N)N=y;if(x<W)W=x;if(x>E)E=x}
+  p.box=[S,W,N,E];
 }
 function loadCell(i,j){
   const id=i+','+j,c=cells.get(id);
@@ -228,10 +250,13 @@ function loadView(){
   if((i1-i0+1)*(j1-j0+1)>30)return note();
   for(let i=i0;i<=i1;i++)for(let j=j0;j<=j1;j++)loadCell(i,j);
 }
+let flashMsg='',flashT=0;
+function flash(t,ms=5000){flashMsg=t;flashT=Date.now()+ms;note();setTimeout(note,ms+50)}
 function note(){
   const m=$('msg');let t='';
   const c=map.getCenter(),rec=cells.get(cellOf(c.lat,c.lng).join());
-  if(gpsErr)t=gpsErr;
+  if(flashT>Date.now())t=flashMsg;
+  else if(gpsErr)t=gpsErr;
   else if(map.getZoom()<15)t='Zoom in to see property lines';
   else if(loading)t='Loading property lines…';
   else if(rec?.state==='fail'&&!rec.n)t=navigator.onLine?'The county map server isn’t answering. Trying again shortly.':'No signal. Lines already loaded still work.';
@@ -267,14 +292,16 @@ function nearest(p,lat,lon){
 const compass=(x,y)=>['north','northeast','east','southeast','south','southwest','west','northwest'][Math.round(((Math.atan2(x,y)*180/Math.PI+360)%360)/45)%8];
 
 /* ---------- Your position ---------- */
-let me=null,demo=false,here=null,follow=true,gpsErr='',watchId=null,lastFix=0;
+let avg=null,startElev=null,me=null,demo=false,here=null,follow=true,gpsErr='',watchId=null,lastFix=0;
 const dot=L.marker([0,0],{icon:L.divIcon({className:'',html:'<div class="me"></div>',iconSize:[22,22]}),interactive:false,zIndexOffset:1000});
 const halo=L.circle([0,0],{radius:1,color:'#1473ff',weight:1,fillOpacity:.15,interactive:false});
 const trail=L.polyline([],{color:'#1473ff',weight:4,dashArray:'1 9',interactive:false}).addTo(map);
 const lead=L.polyline([],{color:'#fff',weight:3,interactive:false}).addTo(map);
-function fix(lat,lon,acc,t){
+function fix(lat,lon,acc,t,speed){
+  if(me&&!demo&&acc>40&&acc>me.acc*2.5&&t-me.t<8000)return;      // skip a sudden poor reading
+  if(avg)avg.push([lat,lon,acc]);
   if(me&&!demo&&t>me.t){               // accuracy-weighted smoothing so the dot doesn't jump
-    const v=me.v+(t-me.t)/1000*25,g=v/(v+acc*acc);
+    const v=me.v+(t-me.t)/1000*(speed!=null&&speed>=0&&speed<.3?1:25),g=v/(v+acc*acc);
     lat=me.lat+g*(lat-me.lat);lon=me.lon+g*(lon-me.lon);me={lat,lon,acc,t,v:(1-g)*v};
   }else me={lat,lon,acc,t,v:acc*acc};
   lastFix=Date.now();
@@ -283,19 +310,19 @@ function fix(lat,lon,acc,t){
   const pts=trail.getLatLngs();
   if(acc<30&&(!pts.length||map.distance(pts[pts.length-1],ll)>3))trail.addLatLng(ll);
   if(follow)map.getZoom()<16?map.setView(ll,18):map.panTo(ll,{animate:!demo});
-  store.set('last',ll);loadView();update();
+  store.set('last',ll);loadView();loadElev(lat,lon);update();
 }
 function update(){
   if(!me)return;
-  const{lat,lon,acc}=me;let home=null,out=false;
+  const{lat,lon,acc}=me;showElev();let home=null,out=false;
   for(const p of parcels.values())if(inside(p,lat,lon)&&(!home||p.acres<home.acres))home=p;
   here=home;let ref=watched||home;
   if(watched)out=!inside(watched,lat,lon);
   if(!ref){let b=Infinity;for(const p of parcels.values()){
     const g=p.box,q=Math.hypot(Math.max(g[0]-lat,0,lat-g[2])*R,Math.max(g[1]-lon,0,lon-g[3])*R*.8);
     if(q<b){const n=nearest(p,lat,lon);if(n.d<b){b=n.d;ref=p}}}}
-  const panel=$('panel'),accFt=Math.round(acc*FT),stale=!demo&&Date.now()-lastFix>15000;
-  const gps=demo?'Practice mode: tap the map to move':stale?'GPS signal lost. Position is old.':`GPS good to about ±${accFt} ft`;
+  const panel=$('panel'),accFt=Math.round(acc*FT),stale=!demo&&Date.now()-lastFix>30000;
+  const gps=demo?'Practice mode: tap the map to move':stale?'No new GPS reading in 30 seconds':`GPS good to about ±${accFt} ft`+(cal?'. Lined up':'');
   if(!ref){$('dist').innerHTML='– <small>ft</small>';$('where').textContent=loading?'Loading property lines':'No property lines here';$('detail').textContent=gps;lead.setLatLngs([]);panel.className='';return}
   const n=nearest(ref,lat,lon),ft=n.d*FT,big=ft>=2640,dir=compass(n.x,n.y),sure=n.d>acc;
   $('dist').textContent=big?(ft/5280).toFixed(1):Math.round(ft);
@@ -337,7 +364,7 @@ function openInfo(p){
     ['Legal',pick(a,'legaldescription','legaldesc','legal_desc','parcellgl','s_legal')],['Source',p.src]].filter(r=>r[1]);
   $('iList').replaceChildren(...rows.flatMap(([k,v])=>{const t=document.createElement('dt'),d=document.createElement('dd');t.textContent=k;d.textContent=v;return[t,d]}));
   $('watch').textContent=watched?.key===p.key?'Stop watching':'Watch this boundary';
-  $('opts').hidden=true;$('info').hidden=false;
+  $('opts').hidden=true;$('info').hidden=false;parcelElev(p);
 }
 const restyle=()=>parcels.forEach(p=>p.layer.setStyle(styleOf(p)));
 $('watch').onclick=()=>{watched=watched?.key===shown.key?null:shown;prev='ok';restyle();watched?.layer.bringToFront();$('info').hidden=true;update()};
@@ -346,7 +373,7 @@ document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('.s
 /* ---------- Marks ---------- */
 let pins=store.get('pins',[]);const pinLayer=L.layerGroup().addTo(map);
 function drawPins(){pinLayer.clearLayers();pins.forEach((p,i)=>{
-  L.marker(p,{icon:L.divIcon({className:'',html:'<div class="pin"></div>',iconSize:[18,18]})}).bindPopup(`Mark ${i+1}<br>${(+p[0]).toFixed(6)}, ${(+p[1]).toFixed(6)}`).addTo(pinLayer)})}
+  L.marker(p,{icon:L.divIcon({className:'',html:'<div class="pin"></div>',iconSize:[18,18]})}).bindPopup(`Mark ${i+1}<br>${(+p[0]).toFixed(6)}, ${(+p[1]).toFixed(6)}${p[2]!=null?`<br>Elevation ${Math.round(+p[2])} ft`:''}`).addTo(pinLayer)})}
 drawPins();
 
 /* ---------- Controls ---------- */
@@ -355,7 +382,8 @@ press('alarm',alarmOn);
 $('follow').onclick=()=>{follow=!follow;press('follow',follow);if(follow&&me)map.setView([me.lat,me.lon],Math.max(map.getZoom(),17))};
 map.on('dragstart',()=>{follow=false;press('follow',false)});
 $('alarm').onclick=()=>{alarmOn=!alarmOn;press('alarm',alarmOn);store.set('alarm',alarmOn)};
-$('mark').onclick=()=>{if(!me)return;pins.push([me.lat,me.lon]);store.set('pins',pins);drawPins()};
+$('mark').onclick=async()=>{if(!me)return flash('Waiting for GPS first.');const p=await average(15,'mark this spot');if(!p)return;
+  pins.push([p[0],p[1],elevAt(p[0],p[1])]);store.set('pins',pins);drawPins();flash('Marked.',2000)};
 $('more').onclick=()=>{$('info').hidden=true;$('opts').hidden=!$('opts').hidden};
 $('base').onchange=e=>{map.removeLayer(bases[base]);base=e.target.value;bases[base].addTo(map);store.set('base',base);restyle()};
 $('near').value=store.get('near','30');$('near').onchange=e=>{store.set('near',e.target.value);update()};
@@ -368,6 +396,84 @@ $('addSrc').onclick=()=>{
 };
 $('src').oninput=()=>$('src').setCustomValidity('');
 
+/* ---------- Elevation: USGS 3DEP ground heights, a 7 x 7 grid per small square ---------- */
+const EC=.0006,EN=6,elev=new Map();let eBusy=0;
+async function samples(pts){
+  const g=JSON.stringify({points:pts.map(p=>[+p[1].toFixed(7),+p[0].toFixed(7)]),spatialReference:{wkid:4326}});
+  const d=await getJson('https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/getSamples?'+new URLSearchParams({geometry:g,geometryType:'esriGeometryMultipoint',returnFirstValueOnly:true,interpolation:'RSP_BilinearInterpolation',f:'json'}),true);
+  if(!d.samples)throw Error('no elevation');
+  const out=Array(pts.length).fill(null);d.samples.forEach(q=>{const v=parseFloat(q.value);if(isFinite(v)&&v>-500)out[q.locationId]=v*FT});return out;
+}
+function loadElev(lat,lon){
+  const i=Math.floor(lat/EC),j=Math.floor(lon/EC);
+  for(const[a,b]of[[0,0],[0,1],[1,0],[0,-1],[-1,0],[1,1],[1,-1],[-1,1],[-1,-1]]){
+    if(eBusy>=3)return;
+    const k=(i+a)+','+(j+b),c=elev.get(k);if(c&&(c.g||c.busy||Date.now()-c.t<20000))continue;
+    const pts=[];for(let y=0;y<=EN;y++)for(let x=0;x<=EN;x++)pts.push([(i+a+y/EN)*EC,(j+b+x/EN)*EC]);
+    const c2={busy:true,t:Date.now()};elev.set(k,c2);eBusy++;
+    samples(pts).then(g=>{c2.g=g},()=>{}).finally(()=>{c2.busy=false;c2.t=Date.now();eBusy--;update();if(me&&c2.g)loadElev(me.lat,me.lon)});
+  }
+}
+function elevAt(lat,lon){
+  const y=lat/EC,x=lon/EC,i=Math.floor(y),j=Math.floor(x),g=elev.get(i+','+j)?.g;if(!g)return null;
+  const v=(y-i)*EN,u=(x-j)*EN,a=Math.min(EN-1,Math.floor(v)),b=Math.min(EN-1,Math.floor(u)),q=(r,c)=>g[r*(EN+1)+c];
+  const c=[q(a,b),q(a,b+1),q(a+1,b),q(a+1,b+1)];if(c.some(z=>z==null))return null;
+  const fy=v-a,fx=u-b;return(c[0]*(1-fx)+c[1]*fx)*(1-fy)+(c[2]*(1-fx)+c[3]*fx)*fy;
+}
+function showElev(){
+  const e=elevAt(me.lat,me.lon);if(e==null){const c=elev.get(Math.floor(me.lat/EC)+','+Math.floor(me.lon/EC));$('elev').textContent=c&&!c.busy?'Elevation not available right now':'Elevation loading…';return}
+  if(startElev==null)startElev=e;
+  const d=Math.round(e-startElev);
+  $('elev').textContent=`Elevation ${Math.round(e)} ft`+(d?`, ${Math.abs(d)} ft ${d>0?'above':'below'} your start`:', level with your start');
+}
+async function parcelElev(p){
+  const b=p.box,pts=[];for(let y=1;y<12;y++)for(let x=1;x<12;x++){const q=[b[0]+(b[2]-b[0])*y/12,b[1]+(b[3]-b[1])*x/12];if(inside(p,...q)&&pts.length<70)pts.push(q)}
+  if(!pts.length)return;
+  try{const v=(await samples(pts)).filter(z=>z!=null);if(shown!==p||!v.length)return;
+    const t=document.createElement('dt'),d=document.createElement('dd');t.textContent='Ground';d.textContent=`About ${Math.round(Math.min(...v))} to ${Math.round(Math.max(...v))} ft elevation`;$('iList').append(t,d)}catch{}
+}
+
+/* ---------- Averaging GPS while standing still, and lining up with a real corner ---------- */
+async function average(sec,why){
+  if(demo)return[me.lat,me.lon];
+  if(avg)return null;
+  const got=avg=[];
+  for(let k=sec;k>0;k--){flash(`Stand still to ${why}: ${k} seconds`,1500);await new Promise(r=>setTimeout(r,1000))}
+  avg=null;
+  if(got.length<3)return[me.lat,me.lon];
+  const mid=a=>[...a].sort((x,y)=>x-y)[a.length>>1],c=[mid(got.map(p=>p[0])),mid(got.map(p=>p[1]))],far=got.map(p=>map.distance(c,[p[0],p[1]])),lim=Math.max(1,mid(far)*2);
+  let w=0,a=0,o=0;got.forEach((p,i)=>{if(far[i]<=lim){const q=1/(p[2]*p[2]);w+=q;a+=p[0]*q;o+=p[1]*q}});
+  return[a/w,o/w];
+}
+const corners=L.layerGroup().addTo(map);
+function endPick(t){picking=false;corners.clearLayers();if(t)flash(t)}
+function setCal(c){
+  cal=c;store.set('cal',c);$('uncal').hidden=!c;
+  parcels.forEach(p=>{place(p);p.layer.setLatLngs(p.r)});prev='ok';update();
+}
+$('uncal').hidden=!cal;
+$('uncal').onclick=()=>{setCal(null);$('opts').hidden=true;flash('Lines are back to the county’s position.')};
+$('cal').onclick=async()=>{
+  $('opts').hidden=true;if(!me)return flash('Waiting for GPS first.');
+  endPick();const at=await average(30,'line up');if(!at)return;
+  const seen=new Set();
+  for(const p of parcels.values())for(const g of p.r)for(const q of g){
+    const k=q.map(v=>v.toFixed(6)).join();if(seen.has(k)||map.distance(at,q)>45)continue;seen.add(k);
+    L.circleMarker(q,{radius:13,color:'#14181b',weight:3,fillColor:'#fff',fillOpacity:.9}).on('click',e=>{
+      L.DomEvent.stop(e);const da=at[0]-(q[0]-p.shift[0]),d_=at[1]-(q[1]-p.shift[1]),ft=Math.round(map.distance([q[0]-p.shift[0],q[1]-p.shift[1]],at)*FT);
+      endPick();setCal({lat:at[0],lon:at[1],da,do:d_,t:Date.now()});flash(`Lined up. Lines moved ${ft} ft.`);
+    }).addTo(corners);
+  }
+  if(!seen.size)return flash('No mapped corner within 150 ft of you.');
+  picking=true;map.setView(at,19);flash('Tap the white corner you are standing on. Tap anywhere else to cancel.',60000);
+};
+$('diag').onclick=async()=>{
+  const t=[`Line Walker ${VERSION}`,navigator.userAgent,`GPS: ${me?'±'+Math.round(me.acc*FT)+' ft':'none'} ${gpsErr}`,`Parcels: ${parcels.size} from ${[...new Set([...parcels.values()].map(p=>p.src))].join(', ')||'none'}`,
+    `Not answering: ${Object.keys(down).join(', ')||'none'}`,`Elevation: ${$('elev').textContent||'none'}`,`Lined up: ${cal?'yes':'no'}`].join('\n');
+  try{await navigator.clipboard.writeText(t);flash('Copied. Paste it into your chat with Claude.')}catch{flash(t,20000)}
+  $('opts').hidden=true;
+};
+
 /* ---------- Start ---------- */
 let lock=null;
 const awake=async()=>{try{lock=await navigator.wakeLock?.request('screen')}catch{}};
@@ -376,12 +482,12 @@ function begin(){$('start').hidden=true;map.invalidateSize();try{audio=new(windo
 $('go').onclick=()=>{
   begin();
   if(!window.isSecureContext||!navigator.geolocation){gpsErr='GPS only works when this page is opened from an https:// web address.';return note()}
-  watchId=navigator.geolocation.watchPosition(p=>{gpsErr='';const c=p.coords;if(c.accuracy<150||!me)fix(c.latitude,c.longitude,c.accuracy,p.timestamp)},
+  watchId=navigator.geolocation.watchPosition(p=>{gpsErr='';const c=p.coords;if(c.accuracy<150||!me)fix(c.latitude,c.longitude,c.accuracy,p.timestamp,c.speed)},
     e=>{if(e.code!==1&&Date.now()-lastFix<15000)return;gpsErr=e.code===1?'Location is blocked. Allow it for this site in your phone’s settings, then reload.':'Looking for GPS. Step into the open if you can.';note()},
     {enableHighAccuracy:true,maximumAge:0,timeout:20000});
 };
 $('demo').onclick=()=>{demo=true;begin();const c=map.getCenter();fix(c.lat,c.lng,3,Date.now())};
-map.on('click',e=>{if(demo)fix(e.latlng.lat,e.latlng.lng,3,Date.now())});
+map.on('click',e=>{if(picking)return endPick('Line-up cancelled.');if(demo)fix(e.latlng.lat,e.latlng.lng,3,Date.now())});
 map.on('contextmenu',e=>{for(const p of parcels.values())if(inside(p,e.latlng.lat,e.latlng.lng))return openInfo(p)});
 }
 </script>
