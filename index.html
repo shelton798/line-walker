@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Line Walker</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{--ink:#14181b;--sub:#525b61;--card:#fff;--flag:#ff4f1f;--ok:#0b6b3a;--warn:#a33200;--line:#dde1e3}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:#26302a}
+body{display:flex;flex-direction:column}
+#map{flex:1;min-height:0;background:#26302a}
+button,select,input{font:inherit;color:inherit}
+button{min-height:46px;border:0;border-radius:10px;padding:0 14px;font-weight:650;background:#e9eced;cursor:pointer}
+button.main{background:var(--ink);color:#fff}
+:focus-visible{outline:3px solid #2684ff;outline-offset:2px}
+[hidden]{display:none!important}
+#panel{background:var(--card);padding:12px 16px calc(12px + env(safe-area-inset-bottom));z-index:1000}
+#read{display:flex;gap:14px;align-items:center}
+#dist{font-size:46px;line-height:1;font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap}
+#dist small{font-size:20px;font-weight:700}
+#say{min-width:0;flex:1}
+#say b{display:block;font-size:17px;line-height:1.25;overflow-wrap:anywhere}
+#say span{color:var(--sub);font-size:14px}
+#panel.near #dist{color:var(--flag)}
+#panel.out{background:var(--flag)}
+#panel.out #dist,#panel.out #say,#panel.out #say span{color:#14181b}
+#bar{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:12px}
+#bar button{padding:0 4px;font-size:15px}
+#bar button[aria-pressed=true]{background:var(--ink);color:#fff}
+.sheet{position:fixed;inset:auto 0 0;background:var(--card);z-index:2000;padding:18px 16px calc(18px + env(safe-area-inset-bottom));border-radius:18px 18px 0 0;max-height:80vh;overflow:auto;box-shadow:0 -6px 30px #0006}
+.sheet h2{margin:0 0 10px;font-size:21px;line-height:1.2;overflow-wrap:anywhere}
+.sheet p{margin:0 0 12px}
+dl{display:grid;grid-template-columns:84px minmax(0,1fr);gap:6px 10px;margin:0 0 14px}
+dt{color:var(--sub)}dd{margin:0;overflow-wrap:anywhere}
+.row{display:flex;gap:8px;flex-wrap:wrap}.row button{flex:1 1 130px}
+label{display:block;font-weight:650;margin:12px 0 5px}
+select,input{width:100%;min-height:46px;border:1px solid #9aa3a8;border-radius:10px;padding:0 10px;background:#fff;font-size:16px}
+.note{font-size:14px;color:var(--sub)}
+#start{position:fixed;inset:0;z-index:3000;background:var(--flag);color:#14181b;display:flex;flex-direction:column;justify-content:flex-end;padding:24px 22px calc(28px + env(safe-area-inset-bottom));overflow:auto}
+#start svg{width:100%;flex:1;min-height:180px;margin-bottom:18px}
+#start h1{font-size:46px;line-height:1;margin:0 0 10px;letter-spacing:-.02em}
+#start p{margin:0 0 16px;max-width:36em}
+#start button{width:100%;margin-top:8px;min-height:54px}
+#start button:not(.main){background:#fff}
+#msg{position:fixed;top:calc(12px + env(safe-area-inset-top));left:60px;right:12px;z-index:1500;background:#14181b;color:#fff;border-radius:10px;padding:10px 14px;font-size:15px}
+.me{width:22px;height:22px;border-radius:50%;background:#1473ff;border:4px solid #fff;box-shadow:0 0 0 2px #0008}
+.pin{width:18px;height:18px;background:#fff;border:5px solid var(--flag);box-shadow:0 0 0 2px #14181b}
+.leaflet-top{padding-top:env(safe-area-inset-top)}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div id="map" aria-label="Property map"></div>
+<div id="msg" role="status" hidden></div>
+<section id="panel">
+  <div id="read" aria-live="off">
+    <div id="dist">– <small>ft</small></div>
+    <div id="say"><b id="where">Waiting for GPS</b><span id="detail"></span></div>
+    <button id="about">Details</button>
+  </div>
+  <div id="bar">
+    <button id="follow" aria-pressed="true">Follow</button>
+    <button id="alarm" aria-pressed="true">Alert</button>
+    <button id="mark">Mark</button>
+    <button id="more">Map</button>
+  </div>
+</section>
+
+<section class="sheet" id="info" hidden>
+  <h2 id="iOwner"></h2><dl id="iList"></dl>
+  <div class="row"><button class="main" id="watch">Watch this boundary</button><button data-close>Close</button></div>
+</section>
+
+<section class="sheet" id="opts" hidden>
+  <h2>Map and settings</h2>
+  <label for="base">Background</label>
+  <select id="base"><option value="sat">Satellite photo</option><option value="topo">USGS topographic</option><option value="usgs">USGS photo with roads</option><option value="street">Street map</option></select>
+  <label for="near">Alert me this close to the line</label>
+  <select id="near"><option value="15">15 ft</option><option value="30">30 ft</option><option value="50">50 ft</option><option value="100">100 ft</option></select>
+  <label for="src">Add another county (ArcGIS parcel layer link)</label>
+  <input id="src" type="url" placeholder="https://…/MapServer/0">
+  <p class="note" style="margin-top:6px">Search “[county] parcels ArcGIS REST” and paste the link ending in a number.</p>
+  <div class="row"><button class="main" id="addSrc">Add county</button><button id="clrTrail">Clear trail</button><button id="clrPins">Clear marks</button><button data-close>Close</button></div>
+  <p class="note" style="margin:14px 0 0">Parcel lines come from tax maps, not surveys. Don't build, cut or fence from this map.</p>
+</section>
+
+<section id="start">
+  <svg viewBox="0 0 360 260" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <g fill="none" stroke="#14181b" stroke-width="5" stroke-linejoin="round"><path d="M-20 60 150 20 190 170 30 220Z" fill="#fff"/><path d="M150 20 390-20M190 170 390 120M30 220 50 290M190 170 220 290"/></g>
+    <path d="M70 250C80 190 60 150 105 135S150 90 128 70" fill="none" stroke="#1473ff" stroke-width="6" stroke-dasharray="2 13" stroke-linecap="round"/>
+    <circle cx="128" cy="68" r="15" fill="#1473ff" stroke="#fff" stroke-width="6"/><circle cx="128" cy="68" r="19" fill="none" stroke="#14181b" stroke-width="2"/>
+  </svg>
+  <h1>Line Walker</h1>
+  <p>See your live position against the property lines, and how many feet you are from the nearest one. Lines come from tax maps, so treat them as a guide, not a survey.</p>
+  <button class="main" id="go">Start with my GPS</button>
+  <button id="demo">Try it without GPS</button>
+</section>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+{
+const $=id=>document.getElementById(id);
+const store={get(k,d){try{return JSON.parse(localStorage.getItem('lw-'+k))??d}catch{return d}},set(k,v){try{localStorage.setItem('lw-'+k,JSON.stringify(v))}catch{}}};
+
+/* ---------- Parcel sources: [name, approx centre lat, lon, layer URL] ---------- */
+const K='.kcsgis.com/kcsgis/rest/services/',C='https://maps.capturecama.com/arcgis/rest/services/';
+const COUNTIES=[
+['Cullman',34.13,-86.87,'https://al25portal.kcsgis.com/al25server/rest/services/Cullman_Public_ISV/MapServer/107'],
+['Blount',33.98,-86.57,'https://al08portal.kcsgis.com/al08server/rest/services/Blount_Public_ISV/MapServer/32'],
+['Marshall',34.37,-86.31,'https://al50portal.kcsgis.com/al50server/rest/services/Marshall_Public_ISV/MapServer/118'],
+['Lawrence',34.52,-87.31,'https://web4'+K+'Lawrence/Public/MapServer/49'],
+['Limestone',34.81,-86.98,'https://gis.limestonecounty-al.gov/arcgis/rest/services/Limestone_Parcels/FeatureServer/0'],
+['Jefferson',33.55,-86.90,'https://jccgis.jccal.org/server/rest/services/Basemap/Parcels/MapServer/0'],
+['Madison',34.76,-86.55,'https://web3'+K+'Madison/Madison_Public_ISV/MapServer/185'],
+['Etowah',34.05,-86.03,'https://web3'+K+'Etowah/Etowah_Public_ISV/MapServer/91'],
+['DeKalb',34.46,-85.80,'https://al28portal.kcsgis.com/al28server/rest/services/Dekalb_Public_ISV/MapServer/48'],
+['Cherokee',34.18,-85.60,'https://web3'+K+'Cherokee/Public/MapServer/116'],
+['Colbert',34.70,-87.80,'https://al20portal.kcsgis.com/al20server/rest/services/Internal/Colbert_Public_ISV/MapServer/43'],
+['Lauderdale',34.90,-87.65,'https://web5'+K+'Lauderdale/Public/MapServer/120'],
+['St. Clair',33.72,-86.31,'https://map.stclairco.com/arcgis/rest/services/OwnerParcel_Ingen/MapServer/16'],
+['Calhoun',33.77,-85.83,'https://gis.calhouncounty.org/arcgis/rest/services/Parcel_Viewer_IPV/MapServer/106'],
+['Cleburne',33.67,-85.52,C+'Cleburne/CleburneParcels_06122024/MapServer/401'],
+['Shelby',33.26,-86.66,'https://maps.shelbyal.com/gisserver/rest/services/CaptureServices/PropertyTaxOfficeBase/MapServer/92'],
+['Tuscaloosa',33.29,-87.52,'https://services.arcgis.com/AWzSDaKZ41uuVges/arcgis/rest/services/Parcels/FeatureServer/0'],
+['Coosa',32.93,-86.25,C+'Coosa/Coosa03122026/MapServer/171'],
+['Elmore',32.60,-86.15,'https://web5'+K+'Elmore/Public_2022/MapServer/133'],
+['Montgomery',32.22,-86.21,'https://mgmgis.montgomeryal.gov/arcgis/rest/services/Parcels/MapServer/0'],
+['Bullock',32.10,-85.72,'https://web6'+K+'Bullock/Bullock_Public_ISV/MapServer/32'],
+['Russell',32.29,-85.18,C+'Russell/Russell_02122026/MapServer/133'],
+['Barbour',31.87,-85.39,C+'Barbour/Barbour05202021/MapServer/146'],
+['Greene',32.85,-87.95,'https://services8.arcgis.com/XI1FxP9uZwSBSNV8/arcgis/rest/services/GreeneAL_Service/FeatureServer/5'],
+['Sumter',32.59,-88.20,C+'Sumter/Sumter03282024/MapServer/2'],
+['Wilcox',31.99,-87.31,C+'Wilcox/Wilcox05102024/MapServer/10'],
+['Monroe',31.57,-87.37,C+'Monroe/Monroe12092025/MapServer/84'],
+['Mobile',30.78,-88.21,'https://maps.cityofmobile.org/arcgis/rest/services/Parcel_Details_MS/MapServer/0'],
+['Baldwin',30.73,-87.72,'https://web6'+K+'Baldwin/Baldwin_Public_ISV/MapServer/31']];
+/* statewide: [name, south, west, north, east, URL] */
+const STATES=[
+['Florida',24.4,-87.7,31.1,-79.9,'https://services9.arcgis.com/Gh9awoU677aKree0/arcgis/rest/services/Florida_Statewide_Cadastral/FeatureServer/0'],
+['Arkansas',33,-94.7,36.6,-89.6,'https://gis.arkansas.gov/arcgis/rest/services/FEATURESERVICES/Planning_Cadastre/FeatureServer/6'],
+['Colorado',36.9,-109.1,41.1,-102,'https://gis.colorado.gov/public/rest/services/Address_and_Parcel/Colorado_Public_Parcels/FeatureServer/0'],
+['Connecticut',40.9,-73.8,42.1,-71.7,'https://services3.arcgis.com/3FL1kr7L4LvwA2Kb/arcgis/rest/services/Connecticut_CAMA_and_Parcel_Layer/FeatureServer/0'],
+['Delaware',38.4,-75.8,39.9,-75,'https://enterprise.firstmap.delaware.gov/arcgis/rest/services/PlanningCadastre/DE_StateParcels/FeatureServer/0'],
+['Idaho',41.9,-117.3,49.1,-111,'https://services1.arcgis.com/CNPdEkvnGl65jCX8/arcgis/rest/services/Public_Idaho_Parcels_/FeatureServer/7'],
+['Hawaii',18.8,-160.4,22.3,-154.7,'https://geodata.hawaii.gov/arcgis/rest/services/ParcelsZoning/MapServer/25']];
+let custom=store.get('src',[]);
+const down={};
+function sourcesFor(lat,lon){
+  const near=COUNTIES.map(c=>({name:c[0]+' County',url:c[3],d:Math.hypot(c[1]-lat,(c[2]-lon)*.83)})).filter(c=>c.d<.7).sort((a,b)=>a.d-b.d).slice(0,4);
+  const st=STATES.filter(s=>lat>s[1]&&lat<s[3]&&lon>s[2]&&lon<s[4]).map(s=>({name:s[0],url:s[5]}));
+  return [...custom.map(u=>({name:'Added county',url:u})),...near,...st].filter(s=>!(down[s.url]?.n>=3&&Date.now()-down[s.url].t<60000));
+}
+
+/* ---------- Map ---------- */
+const last=store.get('last',[34.0625,-86.7675]);
+const map=L.map('map',{maxZoom:21,zoomControl:true}).setView(last,17);
+map.attributionControl.setPrefix(false);
+const usgs=n=>`https://basemap.nationalmap.gov/arcgis/rest/services/${n}/MapServer/tile/{z}/{y}/{x}`;
+const bases={
+  sat:L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxNativeZoom:18,maxZoom:21,attribution:'Imagery: Esri, Maxar, Earthstar Geographics'}),
+  topo:L.tileLayer(usgs('USGSTopo'),{maxNativeZoom:16,maxZoom:21,attribution:'USGS'}),
+  usgs:L.tileLayer(usgs('USGSImageryTopo'),{maxNativeZoom:16,maxZoom:21,attribution:'USGS'}),
+  street:L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxNativeZoom:19,maxZoom:21,attribution:'© OpenStreetMap contributors'})};
+let base=store.get('base','sat');if(!bases[base])base='sat';
+bases[base].addTo(map);$('base').value=base;
+const canvas=L.canvas({padding:.4,tolerance:6});
+const styleOf=p=>{
+  const w=watched&&p.key===watched.key,light=base==='topo'||base==='street';
+  return{renderer:canvas,color:w?'#ff4f1f':light?'#7a1fa2':'#ffe83d',weight:w?5:2,fillColor:w?'#ff4f1f':'#fff',fillOpacity:w?.12:.01};
+};
+
+/* ---------- Loading parcels, one small grid square at a time ---------- */
+const parcels=new Map(),cells=new Map();let watched=null,loading=0;
+const CELL=.01;
+function jsonp(url){return new Promise((ok,no)=>{
+  const n='lw'+Math.random().toString(36).slice(2),s=document.createElement('script');
+  const end=()=>{clearTimeout(t);s.remove();setTimeout(()=>delete window[n],30000)};
+  const t=setTimeout(()=>{window[n]=()=>{};end();no(Error('timeout'))},20000);
+  window[n]=d=>{end();ok(d)};s.onerror=()=>{end();no(Error('network'))};
+  s.src=url+'&callback='+n;document.head.append(s);
+})}
+async function getJson(url,trusted){
+  const c=new AbortController(),t=setTimeout(()=>c.abort(),20000);
+  try{const r=await fetch(url,{signal:c.signal});return await r.json()}
+  catch(e){if(trusted&&e.name==='TypeError'&&navigator.onLine)return jsonp(url);throw e}
+  finally{clearTimeout(t)}
+}
+async function query(s,w,so,e,n,depth=0){
+  const q=new URLSearchParams({where:'1=1',geometry:[w,so,e,n].join(),geometryType:'esriGeometryEnvelope',inSR:4326,spatialRel:'esriSpatialRelIntersects',outFields:'*',returnGeometry:true,outSR:4326,f:'json'});
+  const d=await getJson(s.url+'/query?'+q,!custom.includes(s.url));
+  if(d.error)throw Error(d.error.message||'service error');
+  const got=(d.features||[]).filter(f=>f.geometry?.rings?.length);
+  got.forEach(f=>addParcel(s,f));
+  if(d.exceededTransferLimit&&depth<3){
+    const x=(w+e)/2,y=(so+n)/2;
+    await Promise.all([[w,so,x,y],[x,so,e,y],[w,y,x,n],[x,y,e,n]].map(b=>query(s,...b,depth+1)));
+  }
+  return got.length;
+}
+function addParcel(s,f){
+  const a={};for(const k in f.attributes)a[/^shape/i.test(k)?k:k.split('.').pop().toLowerCase()]=f.attributes[k];
+  const r=f.geometry.rings.map(g=>g.map(p=>[p[1],p[0]]));
+  const key=s.url+'|'+r[0].length+'|'+r[0][0].map(v=>v.toFixed(7))+'|'+r[0][r[0].length>>1].map(v=>v.toFixed(7));
+  if(parcels.has(key))return;
+  let S=90,W=180,N=-90,E=-180;for(const g of r)for(const[y,x]of g){if(y<S)S=y;if(y>N)N=y;if(x<W)W=x;if(x>E)E=x}
+  const p={key,a,r,src:s.name,box:[S,W,N,E]};p.acres=area(p);
+  p.layer=L.polygon(r,styleOf(p)).addTo(map).on('click',ev=>{if(demo)return;L.DomEvent.stop(ev);openInfo(p)});
+  parcels.set(key,p);
+}
+function loadCell(i,j){
+  const id=i+','+j,c=cells.get(id);
+  if(c&&(c.state!=='fail'||Date.now()-c.t<15000))return;
+  const rec={state:'busy',t:Date.now(),n:0};cells.set(id,rec);
+  const so=i*CELL,w=j*CELL,list=sourcesFor(so+CELL/2,w+CELL/2);
+  loading++;note();
+  Promise.all(list.map(s=>query(s,w,so,w+CELL,so+CELL).then(n=>{rec.n+=n;delete down[s.url];update()},()=>{down[s.url]={n:(down[s.url]?.n||0)+1,t:Date.now()};rec.err=1})))
+    .then(()=>{rec.state=rec.err?'fail':'done';loading--;note();update()});
+}
+const cellOf=(lat,lon)=>[Math.floor(lat/CELL),Math.floor(lon/CELL)];
+function loadView(){
+  if(me){const[i,j]=cellOf(me.lat,me.lon);loadCell(i,j)}
+  if(map.getZoom()<15)return note();
+  const b=map.getBounds(),[i0,j0]=cellOf(b.getSouth(),b.getWest()),[i1,j1]=cellOf(b.getNorth(),b.getEast());
+  if((i1-i0+1)*(j1-j0+1)>30)return note();
+  for(let i=i0;i<=i1;i++)for(let j=j0;j<=j1;j++)loadCell(i,j);
+}
+function note(){
+  const m=$('msg');let t='';
+  const c=map.getCenter(),rec=cells.get(cellOf(c.lat,c.lng).join());
+  if(gpsErr)t=gpsErr;
+  else if(map.getZoom()<15)t='Zoom in to see property lines';
+  else if(loading)t='Loading property lines…';
+  else if(rec?.state==='fail'&&!rec.n)t=navigator.onLine?'The county map server isn’t answering. Trying again shortly.':'No signal. Lines already loaded still work.';
+  else if(rec?.state==='done'&&!rec.n)t='No parcel map found here. Add this county under Map.';
+  m.textContent=t;m.hidden=!t;
+}
+map.on('moveend',loadView);
+setInterval(loadView,16000);
+
+/* ---------- Geometry (metres on a flat plane around the point) ---------- */
+const R=Math.PI/180*6371008.8,FT=3.28084;
+function area(p){
+  const y0=p.box[0],k=Math.cos(y0*Math.PI/180);let sum=0;
+  for(const g of p.r){let s=0;for(let i=0,j=g.length-1;i<g.length;j=i++)s+=((g[j][1]-p.box[1])*(g[i][0]-y0)-(g[i][1]-p.box[1])*(g[j][0]-y0));sum+=s}
+  return Math.abs(sum)/2*R*R*k/4046.856;
+}
+function inside(p,lat,lon){
+  const b=p.box;if(lat<b[0]||lat>b[2]||lon<b[1]||lon>b[3])return false;
+  let c=false;
+  for(const g of p.r)for(let i=0,j=g.length-1;i<g.length;j=i++)
+    if((g[i][0]>lat)!==(g[j][0]>lat)&&lon<(g[j][1]-g[i][1])*(lat-g[i][0])/(g[j][0]-g[i][0])+g[i][1])c=!c;
+  return c;
+}
+function nearest(p,lat,lon){
+  const kx=R*Math.cos(lat*Math.PI/180);let best={d:Infinity};
+  for(const g of p.r)for(let i=1;i<g.length;i++){
+    const ax=(g[i-1][1]-lon)*kx,ay=(g[i-1][0]-lat)*R,dx=(g[i][1]-lon)*kx-ax,dy=(g[i][0]-lat)*R-ay,l=dx*dx+dy*dy;
+    const t=l?Math.max(0,Math.min(1,-(ax*dx+ay*dy)/l)):0,x=ax+t*dx,y=ay+t*dy,d=Math.hypot(x,y);
+    if(d<best.d)best={d,x,y,at:[lat+y/R,lon+x/kx]};
+  }
+  return best;
+}
+const compass=(x,y)=>['north','northeast','east','southeast','south','southwest','west','northwest'][Math.round(((Math.atan2(x,y)*180/Math.PI+360)%360)/45)%8];
+
+/* ---------- Your position ---------- */
+let me=null,demo=false,here=null,follow=true,gpsErr='',watchId=null,lastFix=0;
+const dot=L.marker([0,0],{icon:L.divIcon({className:'',html:'<div class="me"></div>',iconSize:[22,22]}),interactive:false,zIndexOffset:1000});
+const halo=L.circle([0,0],{radius:1,color:'#1473ff',weight:1,fillOpacity:.15,interactive:false});
+const trail=L.polyline([],{color:'#1473ff',weight:4,dashArray:'1 9',interactive:false}).addTo(map);
+const lead=L.polyline([],{color:'#fff',weight:3,interactive:false}).addTo(map);
+function fix(lat,lon,acc,t){
+  if(me&&!demo&&t>me.t){               // accuracy-weighted smoothing so the dot doesn't jump
+    const v=me.v+(t-me.t)/1000*25,g=v/(v+acc*acc);
+    lat=me.lat+g*(lat-me.lat);lon=me.lon+g*(lon-me.lon);me={lat,lon,acc,t,v:(1-g)*v};
+  }else me={lat,lon,acc,t,v:acc*acc};
+  lastFix=Date.now();
+  const ll=[lat,lon];
+  dot.setLatLng(ll).addTo(map);halo.setLatLng(ll).setRadius(acc).addTo(map);
+  const pts=trail.getLatLngs();
+  if(acc<30&&(!pts.length||map.distance(pts[pts.length-1],ll)>3))trail.addLatLng(ll);
+  if(follow)map.getZoom()<16?map.setView(ll,18):map.panTo(ll,{animate:!demo});
+  store.set('last',ll);loadView();update();
+}
+function update(){
+  if(!me)return;
+  const{lat,lon,acc}=me;let home=null,out=false;
+  for(const p of parcels.values())if(inside(p,lat,lon)&&(!home||p.acres<home.acres))home=p;
+  here=home;let ref=watched||home;
+  if(watched)out=!inside(watched,lat,lon);
+  if(!ref){let b=Infinity;for(const p of parcels.values()){
+    const g=p.box,q=Math.hypot(Math.max(g[0]-lat,0,lat-g[2])*R,Math.max(g[1]-lon,0,lon-g[3])*R*.8);
+    if(q<b){const n=nearest(p,lat,lon);if(n.d<b){b=n.d;ref=p}}}}
+  const panel=$('panel'),accFt=Math.round(acc*FT),stale=!demo&&Date.now()-lastFix>15000;
+  const gps=demo?'Practice mode: tap the map to move':stale?'GPS signal lost. Position is old.':`GPS good to about ±${accFt} ft`;
+  if(!ref){$('dist').innerHTML='– <small>ft</small>';$('where').textContent=loading?'Loading property lines':'No property lines here';$('detail').textContent=gps;lead.setLatLngs([]);panel.className='';return}
+  const n=nearest(ref,lat,lon),ft=n.d*FT,big=ft>=2640,dir=compass(n.x,n.y),sure=n.d>acc;
+  $('dist').textContent=big?(ft/5280).toFixed(1):Math.round(ft);
+  const u=document.createElement('small');u.textContent=big?' mi':' ft';$('dist').append(u);
+  const near=ft<=+$('near').value;
+  $('where').textContent=!sure?'Too close to call: you’re about on the line':
+    watched?(out?'Outside the watched property':`Inside. Line is ${dir}`):
+    home?`On ${owner(home)}. Line is ${dir}`:`Not on a mapped parcel. Nearest is ${dir}`;
+  $('detail').textContent=gps;
+  panel.className=watched&&out&&sure?'out':near||!sure?'near':'';
+  lead.setLatLngs([[lat,lon],n.at]);
+  alarm(home||watched?(watched&&out?'out':near?'near':'ok'):'ok');
+}
+setInterval(update,5000);
+
+/* ---------- Alerts ---------- */
+let audio=null,alarmOn=store.get('alarm',true),prev='ok',lastBeep=0;
+function alarm(s){
+  if(s!==prev&&s!=='ok'&&alarmOn&&Date.now()-lastBeep>4000){
+    lastBeep=Date.now();navigator.vibrate?.(s==='out'?[300,100,300,100,300]:[250]);
+    if(audio)for(let i=0;i<(s==='out'?3:1);i++){
+      const o=audio.createOscillator(),g=audio.createGain(),t=audio.currentTime+i*.3;
+      o.frequency.value=880;g.gain.setValueAtTime(.4,t);g.gain.exponentialRampToValueAtTime(.001,t+.25);o.connect(g).connect(audio.destination);o.start(t);o.stop(t+.26);
+    }
+  }
+  prev=s;
+}
+
+/* ---------- Parcel details ---------- */
+const pick=(a,...ks)=>{for(const k of ks){const v=a[k];if(v!=null&&String(v).trim()&&v!==0)return String(v).trim()}return''};
+const owner=p=>pick(p.a,'owner','ownername','own_name','owner_name','owner1','ownername1','name1')||'unnamed parcel';
+let shown=null;
+$('about').onclick=()=>{const p=here||watched;if(p)openInfo(p)};
+function openInfo(p){
+  shown=p;const a=p.a;$('iOwner').textContent=owner(p);
+  const num=pick(a,'situsaddnumber','adrnum','bldg_number'),st=pick(a,'situsaddname','pstrnam','street_name');
+  const rows=[['Address',pick(a,'phy_addr1','propertyaddr1','addr_apr','adrlabel')||(num+' '+st).trim()],['Acres',p.acres.toFixed(2)+' (measured from the map)'],
+    ['Parcel',pick(a,'parcelid','parcel_id','parcelno','parcelnumber','parcelid_long','pid','ppin','pin')],['Deed',pick(a,'deedbook')&&`Book ${pick(a,'deedbook')}, page ${pick(a,'deedpage')}`],
+    ['Legal',pick(a,'legaldescription','legaldesc','legal_desc','parcellgl','s_legal')],['Source',p.src]].filter(r=>r[1]);
+  $('iList').replaceChildren(...rows.flatMap(([k,v])=>{const t=document.createElement('dt'),d=document.createElement('dd');t.textContent=k;d.textContent=v;return[t,d]}));
+  $('watch').textContent=watched?.key===p.key?'Stop watching':'Watch this boundary';
+  $('opts').hidden=true;$('info').hidden=false;
+}
+const restyle=()=>parcels.forEach(p=>p.layer.setStyle(styleOf(p)));
+$('watch').onclick=()=>{watched=watched?.key===shown.key?null:shown;prev='ok';restyle();watched?.layer.bringToFront();$('info').hidden=true;update()};
+document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('.sheet').hidden=true);
+
+/* ---------- Marks ---------- */
+let pins=store.get('pins',[]);const pinLayer=L.layerGroup().addTo(map);
+function drawPins(){pinLayer.clearLayers();pins.forEach((p,i)=>{
+  L.marker(p,{icon:L.divIcon({className:'',html:'<div class="pin"></div>',iconSize:[18,18]})}).bindPopup(`Mark ${i+1}<br>${(+p[0]).toFixed(6)}, ${(+p[1]).toFixed(6)}`).addTo(pinLayer)})}
+drawPins();
+
+/* ---------- Controls ---------- */
+const press=(id,v)=>$(id).setAttribute('aria-pressed',v);
+press('alarm',alarmOn);
+$('follow').onclick=()=>{follow=!follow;press('follow',follow);if(follow&&me)map.setView([me.lat,me.lon],Math.max(map.getZoom(),17))};
+map.on('dragstart',()=>{follow=false;press('follow',false)});
+$('alarm').onclick=()=>{alarmOn=!alarmOn;press('alarm',alarmOn);store.set('alarm',alarmOn)};
+$('mark').onclick=()=>{if(!me)return;pins.push([me.lat,me.lon]);store.set('pins',pins);drawPins()};
+$('more').onclick=()=>{$('info').hidden=true;$('opts').hidden=!$('opts').hidden};
+$('base').onchange=e=>{map.removeLayer(bases[base]);base=e.target.value;bases[base].addTo(map);store.set('base',base);restyle()};
+$('near').value=store.get('near','30');$('near').onchange=e=>{store.set('near',e.target.value);update()};
+$('clrTrail').onclick=()=>trail.setLatLngs([]);
+$('clrPins').onclick=()=>{pins=[];store.set('pins',pins);drawPins()};
+$('addSrc').onclick=()=>{
+  const u=$('src').value.trim().replace(/\/(query)?(\?.*)?$/,'');
+  if(!/^https:\/\/.+\/(Map|Feature)Server\/\d+$/i.test(u)){$('src').setCustomValidity('Use an https link ending in MapServer/ or FeatureServer/ and a number.');$('src').reportValidity();return}
+  if(!custom.includes(u))custom.push(u);store.set('src',custom);cells.clear();$('src').value='';$('opts').hidden=true;loadView();
+};
+$('src').oninput=()=>$('src').setCustomValidity('');
+
+/* ---------- Start ---------- */
+let lock=null;
+const awake=async()=>{try{lock=await navigator.wakeLock?.request('screen')}catch{}};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&(watchId!==null||demo))awake()});
+function begin(){$('start').hidden=true;map.invalidateSize();try{audio=new(window.AudioContext||window.webkitAudioContext)();audio.resume()}catch{}awake();loadView()}
+$('go').onclick=()=>{
+  begin();
+  if(!window.isSecureContext||!navigator.geolocation){gpsErr='GPS only works when this page is opened from an https:// web address.';return note()}
+  watchId=navigator.geolocation.watchPosition(p=>{gpsErr='';const c=p.coords;if(c.accuracy<150||!me)fix(c.latitude,c.longitude,c.accuracy,p.timestamp)},
+    e=>{if(e.code!==1&&Date.now()-lastFix<15000)return;gpsErr=e.code===1?'Location is blocked. Allow it for this site in your phone’s settings, then reload.':'Looking for GPS. Step into the open if you can.';note()},
+    {enableHighAccuracy:true,maximumAge:0,timeout:20000});
+};
+$('demo').onclick=()=>{demo=true;begin();const c=map.getCenter();fix(c.lat,c.lng,3,Date.now())};
+map.on('click',e=>{if(demo)fix(e.latlng.lat,e.latlng.lng,3,Date.now())});
+map.on('contextmenu',e=>{for(const p of parcels.values())if(inside(p,e.latlng.lat,e.latlng.lng))return openInfo(p)});
+}
+</script>
+</body>
+</html>
